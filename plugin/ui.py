@@ -10,6 +10,7 @@ import webbrowser
 import threading
 import copy
 import json
+import re
 from pathlib import Path
 from typing import List
 
@@ -55,6 +56,14 @@ _ui_locale = _detect_locale()
 def _project_key(project: dict) -> str:
     """项目在缓存里的稳定标识：owner_login#number"""
     return f"{project.get('owner_login', '')}#{project.get('number')}"
+
+
+_PROJECT_KEY_RE = re.compile(r'^[\w.\-]+#\d+$')
+
+
+def _looks_like_project_key(text: str) -> bool:
+    """判断一个查询串是不是「项目键」（owner#number）"""
+    return bool(_PROJECT_KEY_RE.match((text or "").strip()))
 
 
 class Main:
@@ -107,6 +116,10 @@ class Main:
         if q.lower() == "refresh":
             return self._refresh_all()
 
+        # ⚠️ **展开下一层**：`ghp {owner}#{number}` ⇒ 列出该项目的各个 view
+        if _looks_like_project_key(q):
+            return self._expand_project(q)
+
         if not self.accounts:
             # 一个账号都没配 ⇒ 给设置指引（而不是空列表）
             return [{
@@ -153,10 +166,11 @@ class Main:
                     "Title": f"{title}",
                     "SubTitle": f"{visibility} | {owner_login} #{number} | {len(views)} {_t('views')} | {account_alias}",
                     "IcoPath": ICON_PATH,
+                    # ⚠️ 用**内置**的 Flow.Launcher.ChangeQuery 展开下一层
+                    #    （自定义 action 返回的行不会替换列表 ⇒ 表现为「回车没反应」）
                     "JsonRPCAction": {
-                        "method": "selectProject",
-                        # ⚠️ 带上 Chrome Profile 路径与别名 ⇒ action 不依赖请求里的 settings
-                        "parameters": [account["id"], _project_key(project), chrome_profile_path, account_alias],
+                        "method": "Flow.Launcher.ChangeQuery",
+                        "parameters": [f"{ACTION_KEYWORD} {_project_key(project)}", True],
                         "dontHideAfterAction": True
                     },
                 })
@@ -184,6 +198,55 @@ class Main:
             }]
 
         return unique_results[:self.max_results]
+
+    def _expand_project(self, project_key: str):
+        """把某个项目展开成「项目主页 + 各个 view」的行（ChangeQuery 改写查询后重新进来）"""
+        for account in self.accounts:
+            cache = self.cache_manager.get_cache(account["id"], self.cache_ttl_minutes)
+            if not cache:
+                continue
+            for project in cache.get("projects", []):
+                if _project_key(project) != project_key:
+                    continue
+                account_alias = account.get("alias", "unknown")
+                chrome_profile_path = account.get("chrome_profile_path", "")
+                visibility = _t("public_project") if project.get("public") else _t("private_project")
+                owner_login = project.get("owner_login", "")
+                owner_type = project.get("owner_type", "")
+                number = project.get("number")
+                project_url = project.get("url") or self.chrome_manager.build_project_url(
+                    owner_type, owner_login, number)
+
+                rows = [{
+                    "Title": f"{project.get('title', '')} {_t('project_home')}",
+                    "SubTitle": f"{visibility} | {owner_login} #{number} | {account_alias}",
+                    "IcoPath": ICON_PATH,
+                    "JsonRPCAction": {
+                        "method": "openUrl",
+                        "parameters": [account["id"], project_url, chrome_profile_path, account_alias]
+                    },
+                }]
+
+                for view in project.get("views", []):
+                    view_url = view.get("url") or self.chrome_manager.build_project_url(
+                        owner_type, owner_login, number, view.get("number"))
+                    view_name = view.get("name") or f"view #{view.get('number')}"
+                    rows.append({
+                        "Title": f"{view_name}",
+                        "SubTitle": f"{_t('view')} #{view.get('number')} | {view_url}",
+                        "IcoPath": ICON_PATH,
+                        "JsonRPCAction": {
+                            "method": "openUrl",
+                            "parameters": [account["id"], view_url, chrome_profile_path, account_alias]
+                        },
+                    })
+                return rows
+
+        return [{
+            "Title": _t("no_match"),
+            "SubTitle": _t("cache_hint"),
+            "IcoPath": ICON_PATH,
+        }]
 
     def _refresh_one(self, account):
         """拉取一个账号的项目并写缓存。返回 (项目数, 错误信息)。

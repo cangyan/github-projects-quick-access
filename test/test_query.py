@@ -85,7 +85,7 @@ def test_match_shows_project_row(tmpdir):
     plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
     rows = plugin.query("yuanshu")
     assert len(rows) == 1
-    assert rows[0]["JsonRPCAction"]["method"] == "selectProject"
+    assert rows[0]["JsonRPCAction"]["method"] == "Flow.Launcher.ChangeQuery"
 
 
 def test_empty_cache_shows_cache_hint(tmpdir):
@@ -180,14 +180,41 @@ def test_refresh_with_zero_projects_warns_about_scope(tmpdir, monkeypatch):
 
 # ---------- v0.1.4：回车必须真的跳转（action 不许静默 no-op） ----------
 
-def test_action_rows_carry_chrome_profile_path(tmpdir):
-    """action 参数必须自带 Chrome Profile 路径与别名 ⇒ 不依赖请求里的 settings"""
+def test_project_row_uses_builtin_change_query(tmpdir):
+    """⚠️ 展开下一层必须用**内置** Flow.Launcher.ChangeQuery。
+
+    2026-12-01 真机实测：自定义方法 selectProject **确实被调用了**（日志有 ACTION 段），
+    但它返回的行**不会替换列表** ⇒ 表现为「回车没反应、列表不变」。
+    兄弟插件 github-quick-access 用的就是 ChangeQuery（已验证可用）。
+    """
     plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
     rows = plugin.query("yuanshu")
-    params = rows[0]["JsonRPCAction"]["parameters"]
-    assert len(params) >= 4
-    assert params[2] == "/tmp/Profile 1"
-    assert params[3] == "Personal"
+    action = rows[0]["JsonRPCAction"]
+    assert action["method"] == "Flow.Launcher.ChangeQuery"
+    assert action["parameters"][0] == "ghp cangyan#4"
+    assert action.get("dontHideAfterAction") is True
+
+
+def test_expand_project_key_lists_views(tmpdir):
+    """ChangeQuery 把查询改成 'ghp {owner}#{number}' ⇒ query() 要能展开成 view 列表"""
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    rows = plugin.query("cangyan#4")
+    assert len(rows) == 2, "项目主页 + 1 个 view"
+    urls = [r["JsonRPCAction"]["parameters"][1] for r in rows]
+    assert "https://github.com/users/cangyan/projects/4" in urls
+    assert "https://github.com/users/cangyan/projects/4/views/2" in urls
+
+
+def test_expand_project_key_with_keyword_prefix(tmpdir):
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    rows = plugin.query("ghp cangyan#4")
+    assert len(rows) == 2
+
+
+def test_expand_unknown_project_shows_hint(tmpdir):
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    rows = plugin.query("nobody#999")
+    assert rows, "展开不到项目时也要回可见提示行"
 
 
 def test_select_project_works_without_settings(tmpdir):

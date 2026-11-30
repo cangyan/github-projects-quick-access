@@ -13,13 +13,26 @@ import sys
 import logging
 
 # 配置日志到文件
-log_dir = Path(os.environ.get('APPDATA', '')) / "FlowLauncher" / "Logs" if os.environ.get('APPDATA') else None
+def _build_log_handler():
+    """构造日志文件句柄。
+
+    ⚠️ 目录不存在 / 无写权限 ⇒ ``logging.FileHandler`` 直接抛异常 ⇒
+    插件在 **import 期**就死 ⇒ Flow Launcher 里表现为「完全没反应、列表空白」⇒ 必须兜底。
+    """
+    appdata = os.environ.get('APPDATA', '')
+    if not appdata:
+        return logging.NullHandler()
+    try:
+        log_dir = Path(appdata) / "FlowLauncher" / "Logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        return logging.FileHandler(log_dir / "github-projects-quick-access.log", encoding="utf-8")
+    except Exception:
+        return logging.NullHandler()
+
 logging.basicConfig(
     level=logging.DEBUG,
     format='%(asctime)s - %(message)s',
-    handlers=[
-        logging.FileHandler(log_dir / "github-projects-quick-access.log", encoding="utf-8") if log_dir else logging.NullHandler()
-    ]
+    handlers=[_build_log_handler()]
 )
 logger = logging.getLogger(__name__)
 
@@ -47,6 +60,7 @@ def _get_settings_path():
 from github_client import GitHubClient
 from cache_manager import CacheManager
 from chrome_profile import ChromeProfileManager
+from plugin_common import ACTION_KEYWORD, strip_keyword
 
 ICON_PATH = "assets/favicon.ico"
 
@@ -129,24 +143,22 @@ class Main:
         return accounts
 
     def query(self, param: str):
-        q = param.strip()
-
-        # 去掉 ghp 前缀（如果用户已输入）
-        if q.lower().startswith("ghp "):
-            q = q[4:].strip()
+        # ⚠️ Flow Launcher 会把「触发词 + 输入」整串传进来 ⇒ 必须自己剥（见 plugin_common）
+        q = strip_keyword(param)
 
         if not q:
-            return [{
-                "Title": t("plugin_name"),
-                "SubTitle": t("search_placeholder"),
-                "IcoPath": ICON_PATH,
-            }]
+            return [
+                {"Title": t("plugin_name"), "SubTitle": t("search_placeholder"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} <keyword>", "SubTitle": t("help_search"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} refresh", "SubTitle": t("help_refresh"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} help", "SubTitle": t("help_show"), "IcoPath": ICON_PATH},
+            ]
 
         if q.lower() == "help":
             return [
-                {"Title": "ghp <keyword>", "SubTitle": t("help_search"), "IcoPath": ICON_PATH},
-                {"Title": "ghp refresh", "SubTitle": t("help_refresh"), "IcoPath": ICON_PATH},
-                {"Title": "ghp help", "SubTitle": t("help_show"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} <keyword>", "SubTitle": t("help_search"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} refresh", "SubTitle": t("help_refresh"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} help", "SubTitle": t("help_show"), "IcoPath": ICON_PATH},
             ]
 
         if q.lower() == "refresh":
@@ -154,10 +166,19 @@ class Main:
                 self._refresh_account_cache(account)
             return [{"Title": t("refresh_done"), "SubTitle": t("refresh_done_subtitle"), "IcoPath": ICON_PATH}]
 
+        accounts = self._get_accounts()
+        if not accounts:
+            # 一个账号都没配 ⇒ 给设置指引（而不是空列表）
+            return [{
+                "Title": t("no_accounts_hint"),
+                "SubTitle": t("no_accounts_hint_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
+
         results = []
         keyword_lower = q.lower()
 
-        for account in self._get_accounts():
+        for account in accounts:
             token = account.get("token", "")
             if not token:
                 results.append({
@@ -200,13 +221,27 @@ class Main:
                 })
 
         # 按项目去重（同一项目在多个账号下可见时保留第一条）
+        # ⚠️ 提示行（Token 未配置 / 缓存为空）**没有 JsonRPCAction** ⇒ 不能被去重逻辑吃掉
         seen = set()
         unique_results = []
         for r in results:
-            key = r.get("JsonRPCAction", {}).get("parameters", [None, None])[1] or ""
-            if key and key not in seen:
+            action = r.get("JsonRPCAction") or {}
+            params = action.get("parameters") or []
+            key = params[1] if len(params) > 1 else ""
+            if not key:
+                unique_results.append(r)
+                continue
+            if key not in seen:
                 seen.add(key)
                 unique_results.append(r)
+
+        if not unique_results:
+            # 搜不到 ⇒ 给提示行（空列表在 Flow Launcher 里 =「插件没反应」）
+            return [{
+                "Title": t("no_match"),
+                "SubTitle": t("no_match_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
 
         return unique_results[:self.settings.get("max_results", 20)]
 

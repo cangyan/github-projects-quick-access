@@ -18,6 +18,7 @@ from github_client import GitHubClient
 from cache_manager import CacheManager
 from chrome_profile import ChromeProfileManager
 from keyring_manager import KeyringManager
+from plugin_common import ACTION_KEYWORD, strip_keyword
 
 # --- i18n ---
 _ui_translations: dict = {}
@@ -85,28 +86,36 @@ class Main:
         return self._settings.get("max_results", 20)
 
     def query(self, query: str) -> List[dict]:
-        q = query.strip()
-        if q.lower().startswith("ghp "):
-            q = q[4:].strip()
+        # ⚠️ Flow Launcher 会把「触发词 + 输入」整串传进来 ⇒ 必须自己剥（见 plugin_common）
+        q = strip_keyword(query)
 
         if not q:
-            return [{
-                "Title": _t("plugin_name"),
-                "SubTitle": _t("search_placeholder"),
-                "IcoPath": ICON_PATH,
-            }]
+            return [
+                {"Title": _t("plugin_name"), "SubTitle": _t("search_placeholder"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} <keyword>", "SubTitle": _t("help_search"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} refresh", "SubTitle": _t("help_refresh"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} help", "SubTitle": _t("help_show"), "IcoPath": ICON_PATH},
+            ]
 
         if q.lower() == "help":
             return [
-                {"Title": "ghp <keyword>", "SubTitle": _t("help_search"), "IcoPath": ICON_PATH},
-                {"Title": "ghp refresh", "SubTitle": _t("help_refresh"), "IcoPath": ICON_PATH},
-                {"Title": "ghp help", "SubTitle": _t("help_show"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} <keyword>", "SubTitle": _t("help_search"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} refresh", "SubTitle": _t("help_refresh"), "IcoPath": ICON_PATH},
+                {"Title": f"{ACTION_KEYWORD} help", "SubTitle": _t("help_show"), "IcoPath": ICON_PATH},
             ]
 
         if q.lower() == "refresh":
             for account in self.accounts:
                 self._refresh_account_cache(account)
             return [{"Title": _t("refresh_done"), "SubTitle": _t("refresh_done_subtitle"), "IcoPath": ICON_PATH}]
+
+        if not self.accounts:
+            # 一个账号都没配 ⇒ 给设置指引（而不是空列表）
+            return [{
+                "Title": _t("no_accounts_hint"),
+                "SubTitle": _t("no_accounts_hint_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
 
         results = []
         keyword_lower = q.lower()
@@ -152,13 +161,27 @@ class Main:
                     },
                 })
 
+        # ⚠️ 提示行（Token 未配置 / 缓存为空）**没有 JsonRPCAction** ⇒ 不能被去重逻辑吃掉
         seen = set()
         unique_results = []
         for r in results:
-            key = r.get("JsonRPCAction", {}).get("parameters", [None, None])[1] or ""
-            if key and key not in seen:
+            action = r.get("JsonRPCAction") or {}
+            params = action.get("parameters") or []
+            key = params[1] if len(params) > 1 else ""
+            if not key:
+                unique_results.append(r)
+                continue
+            if key not in seen:
                 seen.add(key)
                 unique_results.append(r)
+
+        if not unique_results:
+            # 搜不到 ⇒ 给提示行（空列表在 Flow Launcher 里 =「插件没反应」）
+            return [{
+                "Title": _t("no_match"),
+                "SubTitle": _t("no_match_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
 
         return unique_results[:self.max_results]
 

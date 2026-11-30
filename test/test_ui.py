@@ -54,4 +54,25 @@ def test_main_entry_uses_projects_cache_key():
 
     assert 'cache.get("projects", [])' in content
     assert '"selectProject"' in content
-    assert '"ghp ' in content
+    assert 'strip_keyword' in content
+
+
+def test_keyword_has_single_source():
+    """触发词只能有一份：plugin_common 是唯一真值源，两个入口都从它取。
+
+    ⚠️ 2026-12-01 实测：两处各写一份剥词逻辑 ⇒ 一处漏改 ⇒
+       「输入 ghp 出不来列表」复发。
+    """
+    with open('plugin_common.py', 'r') as f:
+        common = f.read()
+    assert 'ACTION_KEYWORD = "ghp"' in common
+
+    for path in ('main.py', 'plugin/ui.py'):
+        with open(path, 'r') as f:
+            content = f.read()
+        assert 'from plugin_common import' in content
+        # 不许各自硬编码触发词
+        assert '"ghp ' not in content
+
+    with open('plugin.json', 'r') as f:
+        assert '"ActionKeyword": "ghp"' in f.read()

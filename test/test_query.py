@@ -176,3 +176,65 @@ def test_refresh_with_zero_projects_warns_about_scope(tmpdir, monkeypatch):
     rows = plugin.query("refresh")
     blob = " ".join(r["Title"] + r["SubTitle"] for r in rows).lower()
     assert "read:project" in blob or "scope" in blob, "0 个项目时要提示 scope 坑"
+
+
+# ---------- v0.1.4：回车必须真的跳转（action 不许静默 no-op） ----------
+
+def test_action_rows_carry_chrome_profile_path(tmpdir):
+    """action 参数必须自带 Chrome Profile 路径与别名 ⇒ 不依赖请求里的 settings"""
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    rows = plugin.query("yuanshu")
+    params = rows[0]["JsonRPCAction"]["parameters"]
+    assert len(params) >= 4
+    assert params[2] == "/tmp/Profile 1"
+    assert params[3] == "Personal"
+
+
+def test_select_project_works_without_settings(tmpdir):
+    """⚠️ action 请求可能**不带 settings** ⇒ 账号查不到时不许返回空列表"""
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    plugin._settings = {}          # 模拟「请求里没有 settings」
+    rows = plugin.selectProject("acc1", "cangyan#4")
+    assert rows, "查不到账号时也必须列出各个 view（空列表 = 回车没反应）"
+    urls = [r["JsonRPCAction"]["parameters"][1] for r in rows]
+    assert "https://github.com/users/cangyan/projects/4/views/2" in urls
+
+
+def test_select_project_ignores_ttl(tmpdir):
+    """动作读缓存不受 TTL 限制（TTL 是搜索策略，不是「这行还能不能展开」的闸门）"""
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    plugin._settings = {}
+    plugin.cache_manager.set_cache("acc1", [SAMPLE_PROJECT])
+    # 把缓存做成 10 天前
+    import json as _json
+    import pathlib as _pathlib
+    path = _pathlib.Path(plugin.cache_manager.cache_dir) / "acc1.json"
+    data = _json.loads(path.read_text(encoding="utf-8"))
+    data["updated_at"] = "2020-01-01T00:00:00+00:00"
+    path.write_text(_json.dumps(data), encoding="utf-8")
+    rows = plugin.selectProject("acc1", "cangyan#4")
+    assert rows, "过期的缓存也要能展开（否则回车无反应）"
+
+
+def test_select_project_missing_project_returns_visible_row(tmpdir):
+    plugin = _make_plugin(tmpdir, projects=[SAMPLE_PROJECT])
+    rows = plugin.selectProject("acc1", "nobody#999")
+    assert rows, "找不到项目时也要回一行提示，而不是空列表"
+
+
+def test_open_url_without_settings_still_opens(tmpdir, monkeypatch):
+    """账号查不到时 ⇒ 仍用 action 参数里的 Profile 路径打开（不许静默返回）"""
+    opened = {}
+
+    class FakeChrome:
+        def open_url(self, profile_path, url):
+            opened["profile"] = profile_path
+            opened["url"] = url
+
+    plugin = _make_plugin(tmpdir)
+    plugin.chrome_manager = FakeChrome()
+    plugin._settings = {}          # 模拟「请求里没有 settings」
+    plugin.openUrl("acc1", "https://github.com/users/cangyan/projects/4/views/2",
+                   "/tmp/Profile 1", "Personal")
+    assert opened.get("url") == "https://github.com/users/cangyan/projects/4/views/2"
+    assert opened.get("profile") == "/tmp/Profile 1"

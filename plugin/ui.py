@@ -147,6 +147,7 @@ class Main:
                     continue
 
                 account_alias = account.get("alias", "unknown")
+                chrome_profile_path = account.get("chrome_profile_path", "")
                 visibility = _t("public_project") if project.get("public") else _t("private_project")
                 results.append({
                     "Title": f"{title}",
@@ -154,7 +155,8 @@ class Main:
                     "IcoPath": ICON_PATH,
                     "JsonRPCAction": {
                         "method": "selectProject",
-                        "parameters": [account["id"], _project_key(project)],
+                        # ⚠️ 带上 Chrome Profile 路径与别名 ⇒ action 不依赖请求里的 settings
+                        "parameters": [account["id"], _project_key(project), chrome_profile_path, account_alias],
                         "dontHideAfterAction": True
                     },
                 })
@@ -251,27 +253,41 @@ class Main:
                 })
         return rows
 
-    def openUrl(self, account_id: str, url: str):
-        """JSON-RPC action: 在对应 Chrome Profile 中打开 URL"""
+    def openUrl(self, account_id: str, url: str, chrome_profile_path: str = "", alias: str = ""):
+        """JSON-RPC action: 在对应 Chrome Profile 中打开 URL（不依赖请求里的 settings）"""
         account = next((a for a in self.accounts if a.get("id") == account_id), None)
-        if not account:
-            return
+        if account:
+            profile_path = account.get("chrome_profile_path", "") or chrome_profile_path
+            alias = account.get("alias", "") or alias
+        else:
+            profile_path = chrome_profile_path
 
-        profile_path = account.get("chrome_profile_path", "")
         try:
             self.chrome_manager.open_url(profile_path, url)
+            return
         except Exception:
+            pass
+
+        try:
             webbrowser.open(url)
+        except Exception:
+            pass
 
-    def selectProject(self, account_id: str, project_key: str):
-        """JSON-RPC action: 选中项目后列出它的各个 view"""
+    def selectProject(self, account_id: str, project_key: str, chrome_profile_path: str = "", alias: str = ""):
+        """JSON-RPC action: 选中项目后列出它的各个 view（不依赖请求里的 settings）"""
         account = next((a for a in self.accounts if a.get("id") == account_id), None)
-        if not account:
-            return []
+        if account:
+            chrome_profile_path = account.get("chrome_profile_path", "") or chrome_profile_path
+            alias = account.get("alias", "") or alias
 
-        cache = self.cache_manager.get_cache(account_id, self.cache_ttl_minutes)
+        # 动作读缓存：只要文件在就用（TTL 是搜索策略，不是「这行还能不能展开」的闸门）
+        cache = self.cache_manager.get_cache(account_id, ttl_minutes=10 * 365 * 24 * 60)
         if not cache:
-            return []
+            return [{
+                "Title": _t("cache_empty"),
+                "SubTitle": _t("cache_hint"),
+                "IcoPath": ICON_PATH,
+            }]
 
         project = None
         for candidate in cache.get("projects", []):
@@ -279,9 +295,13 @@ class Main:
                 project = candidate
                 break
         if not project:
-            return []
+            return [{
+                "Title": _t("no_match"),
+                "SubTitle": _t("no_match_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
 
-        account_alias = account.get("alias", "unknown")
+        account_alias = alias or "unknown"
         visibility = _t("public_project") if project.get("public") else _t("private_project")
         owner_login = project.get("owner_login", "")
         owner_type = project.get("owner_type", "")
@@ -295,7 +315,7 @@ class Main:
             "IcoPath": ICON_PATH,
             "JsonRPCAction": {
                 "method": "openUrl",
-                "parameters": [account_id, project_url]
+                "parameters": [account_id, project_url, chrome_profile_path, account_alias]
             },
         }]
 
@@ -309,7 +329,7 @@ class Main:
                 "IcoPath": ICON_PATH,
                 "JsonRPCAction": {
                     "method": "openUrl",
-                    "parameters": [account_id, view_url]
+                    "parameters": [account_id, view_url, chrome_profile_path, account_alias]
                 },
             })
 

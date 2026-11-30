@@ -45,5 +45,6 @@
   "refresh_failed": "更新に失敗しました",
   "refresh_empty": "更新は完了しましたがプロジェクトが取得できませんでした",
   "refresh_empty_subtitle": "トークンに read:project スコープがない可能性があります（GraphQL は空リストを返します）",
-  "refresh_partial": "更新完了：{n} 件のプロジェクト（一部失敗）"
+  "refresh_partial": "更新完了：{n} 件のプロジェクト（一部失敗）",
+  "unhandled_action": "未処理の操作（プラグインが Enter に応答しませんでした）"
 }

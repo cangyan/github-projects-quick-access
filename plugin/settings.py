@@ -13,7 +13,7 @@ basedir = pludir.parent
 
 # the information of package
 __package_name__ = "GitHubProjectsQuickAccess"
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 __short_description__ = "多 GitHub 账号快速访问 GitHub Projects，支持 Chrome Profile 隔离"
 GITHUB_USERNAME = "cangyan"
 GITHUB_REPO_NAME = "github-projects-quick-access"

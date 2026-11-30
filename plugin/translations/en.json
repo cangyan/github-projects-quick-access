@@ -45,5 +45,6 @@
   "refresh_failed": "Refresh failed",
   "refresh_empty": "Refresh finished but no projects came back",
   "refresh_empty_subtitle": "The token may lack the read:project scope (GraphQL silently returns an empty list)",
-  "refresh_partial": "Refresh complete: {n} projects (partial failure)"
+  "refresh_partial": "Refresh complete: {n} projects (partial failure)",
+  "unhandled_action": "Unhandled action (plugin did not respond to Enter)"
 }

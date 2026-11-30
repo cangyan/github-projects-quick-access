@@ -225,6 +225,7 @@ class Main:
                     continue
 
                 account_alias = account.get("alias", "unknown")
+                chrome_profile_path = account.get("chrome_profile_path", "")
                 visibility = t("public_project") if project.get("public") else t("private_project")
                 results.append({
                     "Title": f"{title}",
@@ -232,7 +233,8 @@ class Main:
                     "IcoPath": ICON_PATH,
                     "JsonRPCAction": {
                         "method": "selectProject",
-                        "parameters": [account["id"], _project_key(project)],
+                        # ⚠️ 带上 Chrome Profile 路径与别名 ⇒ action 不依赖请求里的 settings
+                        "parameters": [account["id"], _project_key(project), chrome_profile_path, account_alias],
                         "dontHideAfterAction": True
                     },
                 })
@@ -336,28 +338,56 @@ class Main:
                 })
         return rows
 
-    def openUrl(self, account_id: str, url: str):
-        """JSON-RPC action: 在对应 Chrome Profile 中打开 URL"""
-        account = next((a for a in self._get_accounts() if a.get("id") == account_id), None)
-        if not account:
-            return
+    def openUrl(self, account_id: str, url: str, chrome_profile_path: str = "", alias: str = ""):
+        """JSON-RPC action: 在对应 Chrome Profile 中打开 URL。
 
-        logger.debug(f"Opening URL: {url} for account_id: {account_id}")
-        profile_path = account.get("chrome_profile_path", "")
+        ⚠️ **不许因为「找不到账号」就静默返回**（那在 UI 上表现为「回车没反应」）。
+        ⇒ 账号信息（Chrome Profile 路径）**由 action 参数自带**，不依赖请求里的 settings
+        ⇒ 找不到账号时**照样用参数里的路径打开**，再不行退到默认浏览器
+        """
+        account = next((a for a in self._get_accounts() if a.get("id") == account_id), None)
+        if account:
+            profile_path = account.get("chrome_profile_path", "") or chrome_profile_path
+            alias = account.get("alias", "") or alias
+        else:
+            profile_path = chrome_profile_path
+            logger.warning("openUrl: account not found in settings, using action params "
+                           f"(account_id={account_id}, profile={profile_path!r})")
+
+        logger.info(f"openUrl: url={url} account_id={account_id} alias={alias} profile={profile_path!r}")
+
         try:
             self.chrome_manager.open_url(profile_path, url)
-        except Exception:
+            return
+        except Exception as e:
+            logger.warning(f"openUrl: chrome open failed ({e}); falling back to default browser")
+
+        try:
             webbrowser.open(url)
+        except Exception as e:
+            logger.error(f"openUrl: default browser fallback also failed: {e}")
 
-    def selectProject(self, account_id: str, project_key: str):
-        """JSON-RPC action: 选中项目后列出它的各个 view"""
+    def selectProject(self, account_id: str, project_key: str, chrome_profile_path: str = "", alias: str = ""):
+        """JSON-RPC action: 选中项目后列出它的各个 view。
+
+        ⚠️ **不许因为「找不到账号」就返回空列表** ⇒ 空列表在 UI 上 =「回车没反应」。
+        ⇒ 项目信息在**磁盘缓存**里（按 account_id 命名）⇒ 不需要 settings 也能查到
+        ⇒ 动作里的缓存读取**不受 TTL 限制**（TTL 是搜索策略，不是「这行还能不能展开」的闸门）
+        """
         account = next((a for a in self._get_accounts() if a.get("id") == account_id), None)
-        if not account:
-            return []
+        if account:
+            chrome_profile_path = account.get("chrome_profile_path", "") or chrome_profile_path
+            alias = account.get("alias", "") or alias
 
-        cache = self.cache_manager.get_cache(account_id, self.settings.get("cache_ttl_minutes", 30))
+        # 动作读缓存：只要文件在就用（TTL 对动作不适用）
+        cache = self.cache_manager.get_cache(account_id, ttl_minutes=10 * 365 * 24 * 60)
         if not cache:
-            return []
+            logger.warning(f"selectProject: no cache for account_id={account_id}")
+            return [{
+                "Title": t("cache_empty"),
+                "SubTitle": t("cache_hint"),
+                "IcoPath": ICON_PATH,
+            }]
 
         project = None
         for candidate in cache.get("projects", []):
@@ -365,9 +395,14 @@ class Main:
                 project = candidate
                 break
         if not project:
-            return []
+            logger.warning(f"selectProject: project {project_key!r} not found in cache")
+            return [{
+                "Title": t("no_match"),
+                "SubTitle": t("no_match_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
 
-        account_alias = account.get("alias", "unknown")
+        account_alias = alias or "unknown"
         visibility = t("public_project") if project.get("public") else t("private_project")
         owner_login = project.get("owner_login", "")
         owner_type = project.get("owner_type", "")
@@ -381,7 +416,7 @@ class Main:
             "IcoPath": ICON_PATH,
             "JsonRPCAction": {
                 "method": "openUrl",
-                "parameters": [account_id, project_url]
+                "parameters": [account_id, project_url, chrome_profile_path, account_alias]
             },
         }]
 
@@ -395,7 +430,7 @@ class Main:
                 "IcoPath": ICON_PATH,
                 "JsonRPCAction": {
                     "method": "openUrl",
-                    "parameters": [account_id, view_url]
+                    "parameters": [account_id, view_url, chrome_profile_path, account_alias]
                 },
             })
 
@@ -449,14 +484,14 @@ def main():
         method = req_data.get("method", "")
         params = req_data.get("parameters", [])
         request_id = req_data.get("id")
+        rpc_settings = req_data.get("settings", {}) or {}
         logger.debug(f"Method: {method}, params: {params}, id: {request_id}")
+        logger.debug(f"RPC settings keys: {list(rpc_settings.keys()) if isinstance(rpc_settings, dict) else type(rpc_settings)}")
 
         if method == "query" and len(params) >= 1:
             # 查询请求，搜索参数在 parameters[0]
             param = params[0] if params[0] else ""
             logger.debug(f"Query search param: '{param}'")
-            rpc_settings = req_data.get("settings", {})
-            logger.debug(f"RPC settings: {list(rpc_settings.keys())}")
             plugin = Main(rpc_settings=rpc_settings)
             results = plugin.query(param)
             logger.debug(f"Query returning {len(results)} results")
@@ -464,23 +499,33 @@ def main():
             logger.info(f"Query response: {response[:500]}...")
             print(response)
         elif method == "openUrl" and len(params) >= 2:
-            # 打开 URL action
-            rpc_settings = req_data.get("settings", {})
+            # 打开 URL action（参数自带 Chrome Profile 路径 ⇒ 不依赖 settings）
+            logger.info(f"ACTION openUrl: params={params}")
             plugin = Main(rpc_settings=rpc_settings)
-            plugin.openUrl(params[0], params[1])
+            plugin.openUrl(params[0], params[1],
+                           params[2] if len(params) > 2 else "",
+                           params[3] if len(params) > 3 else "")
             print(json_rpc_response([{"type": "ok"}], request_id))
         elif method == "selectProject" and len(params) >= 2:
             # 选中项目 -> 列出各个 view
-            logger.debug(f"selectProject called with params: {params}")
-            rpc_settings = req_data.get("settings", {})
+            logger.info(f"ACTION selectProject: params={params}")
             plugin = Main(rpc_settings=rpc_settings)
-            results = plugin.selectProject(params[0], params[1])
+            results = plugin.selectProject(params[0], params[1],
+                                           params[2] if len(params) > 2 else "",
+                                           params[3] if len(params) > 3 else "")
             logger.debug(f"selectProject returning {len(results)} results")
             response = json_rpc_response(results, request_id)
             logger.info(f"selectProject response: {response[:500]}...")
             print(response)
         else:
-            print(json_rpc_response([], request_id))
+            # ⚠️ 未知方法**不许静默** ⇒ 记日志（下次排查有证据）+ 回一行可见提示
+            logger.warning(f"UNHANDLED method={method!r} params={params} "
+                           f"settings_keys={list(rpc_settings.keys()) if isinstance(rpc_settings, dict) else '?'}")
+            print(json_rpc_response([{
+                "Title": t("unhandled_action"),
+                "SubTitle": f"method={method}",
+                "IcoPath": ICON_PATH,
+            }], request_id))
 
     except Exception as e:
         logger.error(f"Exception: {e}", exc_info=True)

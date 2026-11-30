@@ -45,5 +45,6 @@
   "refresh_failed": "刷新失败",
   "refresh_empty": "刷新完成，但没有拿到项目",
   "refresh_empty_subtitle": "token 可能缺少 read:project scope（GraphQL 会静默返回空列表）",
-  "refresh_partial": "刷新完成：{n} 个项目（部分失败）"
+  "refresh_partial": "刷新完成：{n} 个项目（部分失败）",
+  "unhandled_action": "未处理的操作（插件未响应回车）"
 }

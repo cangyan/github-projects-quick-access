@@ -102,3 +102,77 @@ def test_select_project_lists_views(tmpdir):
     rows = plugin.selectProject("acc1", "cangyan#4")
     urls = [r["JsonRPCAction"]["parameters"][1] for r in rows]
     assert "https://github.com/users/cangyan/projects/4/views/2" in urls
+
+
+# ---------- v0.1.2：刷新必须同步落盘，且必须报真实结果 ----------
+
+def test_refresh_writes_cache_before_responding(tmpdir, monkeypatch):
+    """⚠️ Flow Launcher 读到响应就 kill 进程 ⇒ 刷新必须**同步**完成落盘。
+
+    2026-12-01 实测：后台线程刷新时，插件 0.05s 就回了「刷新完成」，
+    而 Flow Launcher 随即杀进程 ⇒ 缓存永远为空 ⇒ 每次搜都「缓存为空」。
+    """
+    calls = []
+
+    class FakeClient:
+        def __init__(self, token):
+            calls.append(token)
+
+        def get_all_projects_for_account(self, organizations=None):
+            return [SAMPLE_PROJECT]
+
+    monkeypatch.setattr(plugin_main, "GitHubClient", FakeClient)
+
+    plugin = _make_plugin(tmpdir, projects=None)
+    rows = plugin.query("refresh")
+
+    assert calls == ["fake_token"], "刷新必须真的发起拉取"
+    cache = plugin.cache_manager.get_cache("acc1")
+    assert cache is not None, "响应返回前缓存必须已落盘"
+    assert len(cache["projects"]) == 1
+    assert rows, "刷新要有结果行"
+
+
+def test_refresh_reports_real_count(tmpdir, monkeypatch):
+    class FakeClient:
+        def __init__(self, token):
+            pass
+
+        def get_all_projects_for_account(self, organizations=None):
+            return [SAMPLE_PROJECT, SAMPLE_PROJECT]
+
+    monkeypatch.setattr(plugin_main, "GitHubClient", FakeClient)
+    plugin = _make_plugin(tmpdir)
+    rows = plugin.query("refresh")
+    blob = " ".join(r["Title"] + r["SubTitle"] for r in rows)
+    assert "2" in blob, "刷新结果必须报出真实项目数，不能只说「完成」"
+
+
+def test_refresh_reports_failure_instead_of_silent_pass(tmpdir, monkeypatch):
+    class BoomClient:
+        def __init__(self, token):
+            pass
+
+        def get_all_projects_for_account(self, organizations=None):
+            raise Exception("boom: no read:project")
+
+    monkeypatch.setattr(plugin_main, "GitHubClient", BoomClient)
+    plugin = _make_plugin(tmpdir)
+    rows = plugin.query("refresh")
+    blob = " ".join(r["Title"] + r["SubTitle"] for r in rows)
+    assert "boom" in blob, "刷新失败必须显示错误，不能静默吞掉"
+
+
+def test_refresh_with_zero_projects_warns_about_scope(tmpdir, monkeypatch):
+    class EmptyClient:
+        def __init__(self, token):
+            pass
+
+        def get_all_projects_for_account(self, organizations=None):
+            return []
+
+    monkeypatch.setattr(plugin_main, "GitHubClient", EmptyClient)
+    plugin = _make_plugin(tmpdir)
+    rows = plugin.query("refresh")
+    blob = " ".join(r["Title"] + r["SubTitle"] for r in rows).lower()
+    assert "read:project" in blob or "scope" in blob, "0 个项目时要提示 scope 坑"

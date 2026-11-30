@@ -40,5 +40,9 @@
   "accounts_json_example": "配置示例: [{\"alias\": \"Personal\", \"token\": \"ghp_xxx\", \"chrome_profile_path\": \"C:\\\\Users\\\\...\\\\Profile 1\"}]",
   "unconfigured": "未配置",
   "none": "无",
-  "token_not_set": "Token 未设置"
+  "token_not_set": "Token 未设置",
+  "refresh_done_count": "刷新完成：{n} 个项目",
+  "refresh_failed": "刷新失败",
+  "refresh_empty": "刷新完成，但没有拿到项目",
+  "refresh_empty_subtitle": "token 可能缺少 read:project scope（GraphQL 会静默返回空列表）"
 }

@@ -1,20 +1,38 @@
 # -*- coding: utf-8 -*-
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta, timezone
 
 def _get_cache_dir():
-    """获取缓存目录，兼容 Flow Launcher 的插件配置目录"""
-    # 尝试 Flow Launcher 全局插件配置目录
+    """获取缓存目录。
+
+    ⚠️ 2026-12-01 真机实测踩到的两个坑：
+      ① 旧写法「APPDATA 路径不存在就回退到**插件安装目录**」⇒ Windows 上装在 Program Files
+         时那个目录**只读** ⇒ 缓存写不进去 ⇒ 异常又被刷新流程的 `except: pass` 吞掉
+         ⇒ 表现就是「刷新成功，但一直缓存为空」
+      ② `mkdir(exist_ok=True)` **没有 parents=True** ⇒ 父目录不存在时直接抛异常
+    ⇒ 现在：**无条件**用 APPDATA 下的路径（自己 parents=True 建），失败再退用户目录 / 临时目录，
+       **绝不**落到插件安装目录。
+    """
+    candidates = []
     appdata = os.environ.get('APPDATA', '')
     if appdata:
-        cache_dir = Path(appdata) / "FlowLauncher" / "Settings" / "Plugins" / "GitHub Projects Quick Access" / "cache"
-        if cache_dir.exists():
-            return cache_dir
-    # 回退到插件目录
-    return Path(__file__).parent / "cache"
+        candidates.append(
+            Path(appdata) / "FlowLauncher" / "Settings" / "Plugins" / "GitHub Projects Quick Access" / "cache"
+        )
+    candidates.append(Path.home() / ".cache" / "github-projects-quick-access")
+    candidates.append(Path(tempfile.gettempdir()) / "github-projects-quick-access")
+
+    for path in candidates:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+        except Exception:
+            continue
+    return candidates[-1]
 
 class CacheManager:
     def __init__(self, cache_dir: Optional[str] = None):
@@ -22,7 +40,10 @@ class CacheManager:
             self.cache_dir = Path(cache_dir)
         else:
             self.cache_dir = _get_cache_dir()
-        self.cache_dir.mkdir(exist_ok=True)
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
 
     def _cache_path(self, account_id: str) -> Path:
         return self.cache_dir / f"{account_id}.json"

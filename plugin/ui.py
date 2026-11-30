@@ -105,9 +105,7 @@ class Main:
             ]
 
         if q.lower() == "refresh":
-            for account in self.accounts:
-                self._refresh_account_cache(account)
-            return [{"Title": _t("refresh_done"), "SubTitle": _t("refresh_done_subtitle"), "IcoPath": ICON_PATH}]
+            return self._refresh_all()
 
         if not self.accounts:
             # 一个账号都没配 ⇒ 给设置指引（而不是空列表）
@@ -185,20 +183,67 @@ class Main:
 
         return unique_results[:self.max_results]
 
-    def _refresh_account_cache(self, account):
-        def _do_refresh():
-            token = self.keyring_manager.get_token(account.get("token_ref", ""))
-            if not token:
-                return
-            try:
-                client = GitHubClient(token)
-                projects = client.get_all_projects_for_account()
-                self.cache_manager.set_cache(account["id"], projects)
-            except Exception:
-                pass
+    def _refresh_one(self, account):
+        """拉取一个账号的项目并写缓存。返回 (项目数, 错误信息)。
 
-        thread = threading.Thread(target=_do_refresh)
-        thread.start()
+        ⚠️ 不许再放后台线程：Flow Launcher **读到响应就杀进程** ⇒ 后台线程的写入
+        永远来不及落盘（2026-12-01 实测）
+        """
+        token = self.keyring_manager.get_token(account.get("token_ref", ""))
+        if not token:
+            return 0, "token missing"
+        try:
+            client = GitHubClient(token)
+            projects = client.get_all_projects_for_account()
+            self.cache_manager.set_cache(account["id"], projects)
+            return len(projects), None
+        except Exception as e:
+            return 0, str(e)
+
+    def _refresh_all(self):
+        """刷新所有账号的缓存，并报真实结果（并发但返回前全部 join）"""
+        accounts = self.accounts
+        if not accounts:
+            return [{
+                "Title": _t("no_accounts_hint"),
+                "SubTitle": _t("no_accounts_hint_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
+
+        results = [None] * len(accounts)
+
+        def _worker(index, account):
+            results[index] = self._refresh_one(account)
+
+        threads = [threading.Thread(target=_worker, args=(i, a)) for i, a in enumerate(accounts)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+
+        rows = []
+        for account, outcome in zip(accounts, results):
+            alias = account.get("alias", "unknown")
+            count, error = outcome if outcome else (0, "unknown error")
+            if error:
+                rows.append({
+                    "Title": f"[{alias}] {_t('refresh_failed')}",
+                    "SubTitle": error,
+                    "IcoPath": ICON_PATH,
+                })
+            elif count == 0:
+                rows.append({
+                    "Title": f"[{alias}] {_t('refresh_empty')}",
+                    "SubTitle": _t("refresh_empty_subtitle"),
+                    "IcoPath": ICON_PATH,
+                })
+            else:
+                rows.append({
+                    "Title": f"[{alias}] {_t('refresh_done_count').format(n=count)}",
+                    "SubTitle": _t("refresh_done_subtitle"),
+                    "IcoPath": ICON_PATH,
+                })
+        return rows
 
     def openUrl(self, account_id: str, url: str):
         """JSON-RPC action: 在对应 Chrome Profile 中打开 URL"""

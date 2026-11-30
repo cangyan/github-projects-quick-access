@@ -40,5 +40,9 @@
   "accounts_json_example": "Example: [{\"alias\": \"Personal\", \"token\": \"ghp_xxx\", \"chrome_profile_path\": \"C:\\\\Users\\\\...\\\\Profile 1\"}]",
   "unconfigured": "unconfigured",
   "none": "none",
-  "token_not_set": "Token not set"
+  "token_not_set": "Token not set",
+  "refresh_done_count": "Refresh complete: {n} projects",
+  "refresh_failed": "Refresh failed",
+  "refresh_empty": "Refresh finished but no projects came back",
+  "refresh_empty_subtitle": "The token may lack the read:project scope (GraphQL silently returns an empty list)"
 }

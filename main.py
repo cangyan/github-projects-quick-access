@@ -5,12 +5,21 @@
 """
 import os
 import json
+import re
 import webbrowser
 import threading
 import hashlib
 from pathlib import Path
 import sys
 import logging
+
+# ⚠️ **日志脱敏**：Flow Launcher 把整个请求（settings 里含**明文 token**）经 argv 传进来
+#    ⇒ 直接把请求写进日志 ⇒ token 落盘泄露（2026-12-01 实测踩到）
+_TOKEN_RE = re.compile(r'(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})')
+
+def _redact(text: str) -> str:
+    """把 token 换成占位符"""
+    return _TOKEN_RE.sub('***REDACTED***', text or '')
 
 # 配置日志到文件
 def _build_log_handler():
@@ -162,9 +171,7 @@ class Main:
             ]
 
         if q.lower() == "refresh":
-            for account in self._get_accounts():
-                self._refresh_account_cache(account)
-            return [{"Title": t("refresh_done"), "SubTitle": t("refresh_done_subtitle"), "IcoPath": ICON_PATH}]
+            return self._refresh_all()
 
         accounts = self._get_accounts()
         if not accounts:
@@ -245,20 +252,70 @@ class Main:
 
         return unique_results[:self.settings.get("max_results", 20)]
 
-    def _refresh_account_cache(self, account):
-        def _do_refresh():
-            token = account.get("token", "")
-            if not token:
-                return
-            try:
-                client = GitHubClient(token)
-                projects = client.get_all_projects_for_account()
-                self.cache_manager.set_cache(account["id"], projects)
-            except Exception:
-                pass
+    def _refresh_one(self, account):
+        """拉取一个账号的项目并写缓存。返回 (项目数, 错误信息)。
 
-        thread = threading.Thread(target=_do_refresh)
-        thread.start()
+        ⚠️ 不许再放后台线程：Flow Launcher **读到响应就杀进程** ⇒ 后台线程的写入
+        永远来不及落盘（2026-12-01 实测：响应 0.05s 返回 ⇒ 缓存始终为空 ⇒ 一直「缓存为空」）
+        """
+        token = account.get("token", "")
+        if not token:
+            return 0, "token missing"
+        try:
+            client = GitHubClient(token)
+            projects = client.get_all_projects_for_account()
+            self.cache_manager.set_cache(account["id"], projects)
+            return len(projects), None
+        except Exception as e:
+            return 0, str(e)
+
+    def _refresh_all(self):
+        """刷新所有账号的缓存，并**报真实结果**。
+
+        用线程并发多个账号以省时间，但**返回前全部 join** ⇒ 既快又保证已落盘。
+        """
+        accounts = self._get_accounts()
+        if not accounts:
+            return [{
+                "Title": t("no_accounts_hint"),
+                "SubTitle": t("no_accounts_hint_subtitle"),
+                "IcoPath": ICON_PATH,
+            }]
+
+        results = [None] * len(accounts)
+
+        def _worker(index, account):
+            results[index] = self._refresh_one(account)
+
+        threads = [threading.Thread(target=_worker, args=(i, a)) for i, a in enumerate(accounts)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+
+        rows = []
+        for account, outcome in zip(accounts, results):
+            alias = account.get("alias", "unknown")
+            count, error = outcome if outcome else (0, "unknown error")
+            if error:
+                rows.append({
+                    "Title": f"[{alias}] {t('refresh_failed')}",
+                    "SubTitle": error,
+                    "IcoPath": ICON_PATH,
+                })
+            elif count == 0:
+                rows.append({
+                    "Title": f"[{alias}] {t('refresh_empty')}",
+                    "SubTitle": t("refresh_empty_subtitle"),
+                    "IcoPath": ICON_PATH,
+                })
+            else:
+                rows.append({
+                    "Title": f"[{alias}] {t('refresh_done_count').format(n=count)}",
+                    "SubTitle": t("refresh_done_subtitle"),
+                    "IcoPath": ICON_PATH,
+                })
+        return rows
 
     def openUrl(self, account_id: str, url: str):
         """JSON-RPC action: 在对应 Chrome Profile 中打开 URL"""
@@ -347,13 +404,14 @@ def main():
     try:
         # 从 stdin 读取请求
         request = sys.stdin.read() if sys.stdin else ""
-        logger.debug(f"stdin request: '{request[:200]}...' " if len(request) > 200 else f"stdin request: '{request}'")
+        safe_request = _redact(request)
+        logger.debug(f"stdin request: '{safe_request[:200]}...' " if len(request) > 200 else f"stdin request: '{safe_request}'")
         request_id = None  # 初始化 request_id
         if not request:
             # 尝试从命令行参数读取
             if len(sys.argv) > 1:
                 request = sys.argv[1]
-                logger.debug(f"Using argv[1]: '{request}'")
+                logger.debug(f"Using argv[1]: '{_redact(request)}'")
             else:
                 logger.debug("No input, returning empty")
                 print(json_rpc_response([]))

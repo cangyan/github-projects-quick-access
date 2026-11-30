@@ -40,5 +40,9 @@
   "accounts_json_example": "例: [{\"alias\": \"Personal\", \"token\": \"ghp_xxx\", \"chrome_profile_path\": \"C:\\\\Users\\\\...\\\\Profile 1\"}]",
   "unconfigured": "未設定",
   "none": "なし",
-  "token_not_set": "トークン未設定"
+  "token_not_set": "トークン未設定",
+  "refresh_done_count": "更新完了：{n} 件のプロジェクト",
+  "refresh_failed": "更新に失敗しました",
+  "refresh_empty": "更新は完了しましたがプロジェクトが取得できませんでした",
+  "refresh_empty_subtitle": "トークンに read:project スコープがない可能性があります（GraphQL は空リストを返します）"
 }

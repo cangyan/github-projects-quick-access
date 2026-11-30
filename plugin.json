@@ -1,0 +1,12 @@
+{
+    "ID": "b6d3f0de-508a-465b-b7ae-a0203a63edb8",
+    "ActionKeyword": "ghp",
+    "Name": "GitHub Projects Quick Access",
+    "Description": "多 GitHub 账号快速访问 GitHub Projects (v2)，支持 Chrome Profile 隔离",
+    "Author": "cangyan",
+    "Version": "0.1.0",
+    "Language": "python",
+    "Website": "https://github.com/cangyan/github-projects-quick-access",
+    "IcoPath": "assets/favicon.ico",
+    "ExecuteFileName": "main.py"
+}

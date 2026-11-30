@@ -1,0 +1,242 @@
+# -*- coding: utf-8 -*-
+"""插件主逻辑（settings UI 入口用的那条路径）。
+
+与根目录 main.py 的差别只在「账号/Token 从哪来」：
+  - main.py      : Token 由 Flow Launcher 通过 rpc_settings 传进来（settings.json 里的 accounts_json）
+  - plugin/ui.py : Token 从 settings.json 的 accounts + keyring_manager（base64）取
+两边的项目语义完全一致（搜 Project v2 -> 列出 view -> 在对应 Chrome Profile 打开）。
+"""
+import webbrowser
+import threading
+import copy
+import json
+from pathlib import Path
+from typing import List
+
+from plugin.settings import ICON_PATH
+from github_client import GitHubClient
+from cache_manager import CacheManager
+from chrome_profile import ChromeProfileManager
+from keyring_manager import KeyringManager
+
+# --- i18n ---
+_ui_translations: dict = {}
+_ui_locale: str = "en"
+
+def _load_ui_translations():
+    global _ui_translations
+    trans_dir = Path(__file__).parent / "translations"
+    for f in trans_dir.glob("*.json"):
+        with open(f, "r", encoding="utf-8") as fp:
+            _ui_translations[f.stem] = json.load(fp)
+
+def _t(key: str, locale: str = None) -> str:
+    loc = locale or _ui_locale
+    return _ui_translations.get(loc, {}).get(key, _ui_translations.get("en", {}).get(key, key))
+
+def _detect_locale():
+    settings_path = Path(__file__).parent.parent / "settings.json"
+    if settings_path.exists():
+        try:
+            with open(settings_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                lang = data.get("language", "en")
+                if lang in ("en", "zh", "ja"):
+                    return lang
+        except:
+            pass
+    return "en"
+
+_load_ui_translations()
+_ui_locale = _detect_locale()
+
+
+def _project_key(project: dict) -> str:
+    """项目在缓存里的稳定标识：owner_login#number"""
+    return f"{project.get('owner_login', '')}#{project.get('number')}"
+
+
+class Main:
+    """GitHub Projects Quick Access 插件主类"""
+
+    def __init__(self):
+        self.cache_manager = CacheManager()
+        self.keyring_manager = KeyringManager()
+        self.chrome_manager = ChromeProfileManager()
+        self._settings = self._load_settings()
+
+    def _load_settings(self):
+        settings_path = Path(__file__).parent.parent / "settings.json"
+        if settings_path.exists():
+            with open(settings_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        return {"accounts": [], "cache_ttl_minutes": 30, "max_results": 20}
+
+    @property
+    def accounts(self):
+        return self._settings.get("accounts", [])
+
+    @property
+    def cache_ttl_minutes(self):
+        return self._settings.get("cache_ttl_minutes", 30)
+
+    @property
+    def max_results(self):
+        return self._settings.get("max_results", 20)
+
+    def query(self, query: str) -> List[dict]:
+        q = query.strip()
+        if q.lower().startswith("ghp "):
+            q = q[4:].strip()
+
+        if not q:
+            return [{
+                "Title": _t("plugin_name"),
+                "SubTitle": _t("search_placeholder"),
+                "IcoPath": ICON_PATH,
+            }]
+
+        if q.lower() == "help":
+            return [
+                {"Title": "ghp <keyword>", "SubTitle": _t("help_search"), "IcoPath": ICON_PATH},
+                {"Title": "ghp refresh", "SubTitle": _t("help_refresh"), "IcoPath": ICON_PATH},
+                {"Title": "ghp help", "SubTitle": _t("help_show"), "IcoPath": ICON_PATH},
+            ]
+
+        if q.lower() == "refresh":
+            for account in self.accounts:
+                self._refresh_account_cache(account)
+            return [{"Title": _t("refresh_done"), "SubTitle": _t("refresh_done_subtitle"), "IcoPath": ICON_PATH}]
+
+        results = []
+        keyword_lower = q.lower()
+
+        for account in self.accounts:
+            token = self.keyring_manager.get_token(account.get("token_ref", ""))
+            if not token:
+                results.append({
+                    "Title": f"[{account.get('alias', 'unknown')}] {_t('token_unconfigured')}",
+                    "SubTitle": _t("token_hint"),
+                    "IcoPath": ICON_PATH,
+                })
+                continue
+
+            cache = self.cache_manager.get_cache(account["id"], self.cache_ttl_minutes)
+            if not cache:
+                results.append({
+                    "Title": f"[{account.get('alias', 'unknown')}] {_t('cache_empty')}",
+                    "SubTitle": _t("cache_hint"),
+                    "IcoPath": ICON_PATH,
+                })
+                continue
+
+            for project in cache.get("projects", []):
+                title = project.get("title", "")
+                owner_login = project.get("owner_login", "")
+                number = project.get("number")
+                views = project.get("views", [])
+                haystack = f"{title} {owner_login} {number}".lower()
+                if keyword_lower not in haystack:
+                    continue
+
+                account_alias = account.get("alias", "unknown")
+                visibility = _t("public_project") if project.get("public") else _t("private_project")
+                results.append({
+                    "Title": f"{title}",
+                    "SubTitle": f"{visibility} | {owner_login} #{number} | {len(views)} {_t('views')} | {account_alias}",
+                    "IcoPath": ICON_PATH,
+                    "JsonRPCAction": {
+                        "method": "selectProject",
+                        "parameters": [account["id"], _project_key(project)],
+                        "dontHideAfterAction": True
+                    },
+                })
+
+        seen = set()
+        unique_results = []
+        for r in results:
+            key = r.get("JsonRPCAction", {}).get("parameters", [None, None])[1] or ""
+            if key and key not in seen:
+                seen.add(key)
+                unique_results.append(r)
+
+        return unique_results[:self.max_results]
+
+    def _refresh_account_cache(self, account):
+        def _do_refresh():
+            token = self.keyring_manager.get_token(account.get("token_ref", ""))
+            if not token:
+                return
+            try:
+                client = GitHubClient(token)
+                projects = client.get_all_projects_for_account()
+                self.cache_manager.set_cache(account["id"], projects)
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=_do_refresh)
+        thread.start()
+
+    def openUrl(self, account_id: str, url: str):
+        """JSON-RPC action: 在对应 Chrome Profile 中打开 URL"""
+        account = next((a for a in self.accounts if a.get("id") == account_id), None)
+        if not account:
+            return
+
+        profile_path = account.get("chrome_profile_path", "")
+        try:
+            self.chrome_manager.open_url(profile_path, url)
+        except Exception:
+            webbrowser.open(url)
+
+    def selectProject(self, account_id: str, project_key: str):
+        """JSON-RPC action: 选中项目后列出它的各个 view"""
+        account = next((a for a in self.accounts if a.get("id") == account_id), None)
+        if not account:
+            return []
+
+        cache = self.cache_manager.get_cache(account_id, self.cache_ttl_minutes)
+        if not cache:
+            return []
+
+        project = None
+        for candidate in cache.get("projects", []):
+            if _project_key(candidate) == project_key:
+                project = candidate
+                break
+        if not project:
+            return []
+
+        account_alias = account.get("alias", "unknown")
+        visibility = _t("public_project") if project.get("public") else _t("private_project")
+        owner_login = project.get("owner_login", "")
+        owner_type = project.get("owner_type", "")
+        number = project.get("number")
+
+        project_url = project.get("url") or self.chrome_manager.build_project_url(owner_type, owner_login, number)
+
+        rows = [{
+            "Title": f"{project.get('title', '')} {_t('project_home')}",
+            "SubTitle": f"{visibility} | {owner_login} #{number} | {account_alias}",
+            "IcoPath": ICON_PATH,
+            "JsonRPCAction": {
+                "method": "openUrl",
+                "parameters": [account_id, project_url]
+            },
+        }]
+
+        for view in project.get("views", []):
+            view_url = view.get("url") or self.chrome_manager.build_project_url(
+                owner_type, owner_login, number, view.get("number"))
+            view_name = view.get("name") or f"view #{view.get('number')}"
+            rows.append({
+                "Title": f"{view_name}",
+                "SubTitle": f"{_t('view')} #{view.get('number')} | {view_url}",
+                "IcoPath": ICON_PATH,
+                "JsonRPCAction": {
+                    "method": "openUrl",
+                    "parameters": [account_id, view_url]
+                },
+            })
+
+        return rows

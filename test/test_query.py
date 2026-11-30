@@ -118,8 +118,8 @@ def test_refresh_writes_cache_before_responding(tmpdir, monkeypatch):
         def __init__(self, token):
             calls.append(token)
 
-        def get_all_projects_for_account(self, organizations=None):
-            return [SAMPLE_PROJECT]
+        def fetch_projects(self, organizations=None):
+            return {"projects": [SAMPLE_PROJECT], "errors": []}
 
     monkeypatch.setattr(plugin_main, "GitHubClient", FakeClient)
 
@@ -138,8 +138,8 @@ def test_refresh_reports_real_count(tmpdir, monkeypatch):
         def __init__(self, token):
             pass
 
-        def get_all_projects_for_account(self, organizations=None):
-            return [SAMPLE_PROJECT, SAMPLE_PROJECT]
+        def fetch_projects(self, organizations=None):
+            return {"projects": [SAMPLE_PROJECT, SAMPLE_PROJECT], "errors": []}
 
     monkeypatch.setattr(plugin_main, "GitHubClient", FakeClient)
     plugin = _make_plugin(tmpdir)
@@ -153,7 +153,7 @@ def test_refresh_reports_failure_instead_of_silent_pass(tmpdir, monkeypatch):
         def __init__(self, token):
             pass
 
-        def get_all_projects_for_account(self, organizations=None):
+        def fetch_projects(self, organizations=None):
             raise Exception("boom: no read:project")
 
     monkeypatch.setattr(plugin_main, "GitHubClient", BoomClient)
@@ -168,8 +168,8 @@ def test_refresh_with_zero_projects_warns_about_scope(tmpdir, monkeypatch):
         def __init__(self, token):
             pass
 
-        def get_all_projects_for_account(self, organizations=None):
-            return []
+        def fetch_projects(self, organizations=None):
+            return {"projects": [], "errors": []}
 
     monkeypatch.setattr(plugin_main, "GitHubClient", EmptyClient)
     plugin = _make_plugin(tmpdir)

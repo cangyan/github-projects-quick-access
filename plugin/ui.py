@@ -194,8 +194,13 @@ class Main:
             return 0, "token missing"
         try:
             client = GitHubClient(token)
-            projects = client.get_all_projects_for_account()
+            result = client.fetch_projects()
+            projects = result["projects"]
             self.cache_manager.set_cache(account["id"], projects)
+            errors = result.get("errors") or []
+            if errors:
+                detail = "; ".join(f"{owner}: {msg}" for owner, msg in errors)
+                return len(projects), detail
             return len(projects), None
         except Exception as e:
             return 0, str(e)
@@ -225,22 +230,23 @@ class Main:
         for account, outcome in zip(accounts, results):
             alias = account.get("alias", "unknown")
             count, error = outcome if outcome else (0, "unknown error")
-            if error:
+            if count > 0:
+                title = _t("refresh_done_count").format(n=count)
+                subtitle = _t("refresh_done_subtitle")
+                if error:
+                    title = _t("refresh_partial").format(n=count)
+                    subtitle = error
+                rows.append({"Title": f"[{alias}] {title}", "SubTitle": subtitle, "IcoPath": ICON_PATH})
+            elif error:
                 rows.append({
                     "Title": f"[{alias}] {_t('refresh_failed')}",
                     "SubTitle": error,
                     "IcoPath": ICON_PATH,
                 })
-            elif count == 0:
+            else:
                 rows.append({
                     "Title": f"[{alias}] {_t('refresh_empty')}",
                     "SubTitle": _t("refresh_empty_subtitle"),
-                    "IcoPath": ICON_PATH,
-                })
-            else:
-                rows.append({
-                    "Title": f"[{alias}] {_t('refresh_done_count').format(n=count)}",
-                    "SubTitle": _t("refresh_done_subtitle"),
                     "IcoPath": ICON_PATH,
                 })
         return rows

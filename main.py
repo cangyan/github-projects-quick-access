@@ -21,6 +21,16 @@ def _redact(text: str) -> str:
     """把 token 换成占位符"""
     return _TOKEN_RE.sub('***REDACTED***', text or '')
 
+
+def _compact_error(message: str) -> str:
+    """把 GitHub 的长错误压成一句人话（UI 的 SubTitle 只有一行）"""
+    msg = (message or "").strip()
+    if "read:org" in msg:
+        return "token 缺 read:org scope ⇒ 读不到组织下的项目（个人项目不受影响）"
+    if len(msg) > 180:
+        msg = msg[:180] + "…"
+    return msg
+
 # 配置日志到文件
 def _build_log_handler():
     """构造日志文件句柄。
@@ -257,17 +267,25 @@ class Main:
 
         ⚠️ 不许再放后台线程：Flow Launcher **读到响应就杀进程** ⇒ 后台线程的写入
         永远来不及落盘（2026-12-01 实测：响应 0.05s 返回 ⇒ 缓存始终为空 ⇒ 一直「缓存为空」）
+
+        ⚠️ 错误信息要**如实上报**：部分 owner 失败（例如 token 缺 read:org ⇒
+        组织下的项目读不到）时，**个人项目照样要落盘**，并把失败原因报出来。
         """
         token = account.get("token", "")
         if not token:
             return 0, "token missing"
         try:
             client = GitHubClient(token)
-            projects = client.get_all_projects_for_account()
+            result = client.fetch_projects()
+            projects = result["projects"]
             self.cache_manager.set_cache(account["id"], projects)
+            errors = result.get("errors") or []
+            if errors:
+                detail = "; ".join(f"{owner}: {_compact_error(msg)}" for owner, msg in errors)
+                return len(projects), detail
             return len(projects), None
         except Exception as e:
-            return 0, str(e)
+            return 0, _compact_error(str(e))
 
     def _refresh_all(self):
         """刷新所有账号的缓存，并**报真实结果**。
@@ -297,22 +315,23 @@ class Main:
         for account, outcome in zip(accounts, results):
             alias = account.get("alias", "unknown")
             count, error = outcome if outcome else (0, "unknown error")
-            if error:
+            if count > 0:
+                title = t("refresh_done_count").format(n=count)
+                subtitle = t("refresh_done_subtitle")
+                if error:
+                    title = t("refresh_partial").format(n=count)
+                    subtitle = error
+                rows.append({"Title": f"[{alias}] {title}", "SubTitle": subtitle, "IcoPath": ICON_PATH})
+            elif error:
                 rows.append({
                     "Title": f"[{alias}] {t('refresh_failed')}",
                     "SubTitle": error,
                     "IcoPath": ICON_PATH,
                 })
-            elif count == 0:
+            else:
                 rows.append({
                     "Title": f"[{alias}] {t('refresh_empty')}",
                     "SubTitle": t("refresh_empty_subtitle"),
-                    "IcoPath": ICON_PATH,
-                })
-            else:
-                rows.append({
-                    "Title": f"[{alias}] {t('refresh_done_count').format(n=count)}",
-                    "SubTitle": t("refresh_done_subtitle"),
                     "IcoPath": ICON_PATH,
                 })
         return rows

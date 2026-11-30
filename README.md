@@ -106,6 +106,45 @@ python main.py
 python -m pytest test/ -v
 ```
 
+---
+
+## Flow Launcher 插件开发要点（真机实测，2026-12-01）
+
+这五条是本插件真机调试撞出来的，**每一条都对应一个版本修复**，写 Flow Launcher 插件基本都会遇到：
+
+| # | 机制 | 后果 | 本插件的处置 |
+|---|---|---|---|
+| 1 | **Flow Launcher 自己剥触发词**：`parameters[0]` 是「用户输入」，不含 `ghp` | 插件若再自己剥一次、或用 `startswith("ghp ")` 判（尾部空格已被 `strip()` 吃掉），裸 `ghp` 会被当成项目标题去搜 → 搜不到 → **空列表**（=「插件没反应」）| `plugin_common.strip_keyword()` 统一处理；触发词**只有一份真值源** |
+| 2 | **Flow Launcher 读到响应就杀进程** | 后台线程做的异步刷新**永远写不进缓存**，而 UI 已经显示「刷新完成」 | 刷新**同步**完成（多账号并发但 join 完再返回），并报**真实**结果 |
+| 3 | **action 请求带 `"settings": null`** | 只靠请求里的 settings 找账号的 action → 账号查不到 → **静默 return** → 「回车没反应」 | action 参数**自带** Chrome Profile 路径与别名，不依赖 settings |
+| 4 | **自定义 action 的返回行不替换结果列表** | 用自定义方法展开下一层 → 列表不变 → 用户反复按回车 | 展开走**内置** `Flow.Launcher.ChangeQuery`（改写搜索词 → `query()` 再查一次）；自定义 action 只用来做**副作用**（开浏览器） |
+| 5 | **`Organization.login` 字段硬性要求 `read:org` scope** | 查了它 → 整条 GraphQL 查询报错 → 一个项目都读不到 | 一律不查 `Organization.login`；owner 从**项目 URL 反推**；每个 owner **独立查询**（一处失败不连累其它）|
+
+> ⚠️ **日志别落 token**：Flow Launcher 经 argv 传整个请求（`settings.accounts_json` 里含明文 token）
+> ⇒ 本插件的日志把 token 替换成 `***REDACTED***`。
+
+### 排查用的日志
+
+`%APPDATA%\FlowLauncher\Logs\github-projects-quick-access.log`
+
+| 日志行 | 含义 |
+|---|---|
+| `ACTION openUrl: params=[...]` | 插件收到了「打开」action |
+| `ACTION selectProject: params=[...]` | 插件收到了「展开」action |
+| `UNHANDLED method=...` | Flow Launcher 发的方法名我们没实现 |
+| `openUrl: chrome open failed (...)` | 浏览器没被拉起，原因在括号里 |
+| `Query returning N results` | 搜索返回了几行 |
+
+### 故障速查
+
+| 症状 | 多半是 |
+|---|---|
+| 输入 `ghp` 完全没反应 | 插件没被加载 → 看 `%APPDATA%\FlowLauncher\Logs\FlowLauncher.log` |
+| 提示「缓存为空」 | 没跑过 `ghp refresh`，或刷新失败了（看刷新那一行的 SubTitle） |
+| 提示「刷新失败 / read:org」 | token 缺 `read:org` ⇒ 读不到**组织下**的项目（个人项目不受影响）|
+| 回车后列表不变 | 展开要用 `Flow.Launcher.ChangeQuery`，别用自定义 action 返回行 |
+| 回车后浏览器没开 | 看日志里 `chrome open failed (...)` 的括号内容（路径 / Profile 名）|
+
 ## Directory Structure
 
 ```
@@ -113,6 +152,7 @@ python -m pytest test/ -v
 ├── github_client.py         # GraphQL Project v2 client (urllib)
 ├── chrome_profile.py        # Chrome Profile detection + open + project URL builder
 ├── cache_manager.py         # Project cache management
+├── plugin_common.py         # 触发词唯一真值源 + strip_keyword
 ├── main.py                  # Plugin entry point
 ├── SettingsTemplate.yaml    # Settings UI template
 ├── plugin.json              # Plugin manifest
